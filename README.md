@@ -28,25 +28,24 @@ Requires **Python ≥ 3.10**. No Node.js needed.
 
 | Feature | Details |
 |---------|---------|
+| **LLM Call nodes** | Every model invocation is a node — shows model, IN/OUT tokens, start/end/duration |
 | **Per-turn workflow graph** | Each user message gets its own DAG — no more one giant session |
 | **Parallel execution** | Parallel tool calls render side-by-side in the same column |
-| **Thinking & planning nodes** | Claude's reasoning steps appear inline between tool calls |
 | **Near-real-time updates** | New nodes appear within 2–5 seconds as Claude executes |
-| **Node detail panel** | Click any node to see full input/output with JSON formatting |
-| **Filter & search** | Filter by tool type or search across all nodes in the current turn |
+| **Structured node cards** | Each node type has its own layout — key params extracted and displayed |
+| **Node detail panel** | Click any node for full input/output with JSON formatting |
+| **Filter & search** | Filter by category or search across all nodes in the current turn |
 | **Keyboard navigation** | `←` `→` to jump between turns |
 
-### Node Colors
+### Node Types
 
-| Color | Type | Tools |
-|-------|------|-------|
-| 🔵 Blue | File ops | `Read`, `Edit`, `Write` |
-| 🟠 Orange | Shell | `Bash` |
-| 🟢 Green | Search | `WebSearch`, `WebFetch` |
-| 🟣 Purple | Agent | `Agent`, sub-agents |
-| 🔴 Red | Interaction | `AskUserQuestion`, `TodoWrite`, plan mode |
-| 🔷 Indigo | Thinking | Extended thinking blocks |
-| 🟡 Yellow | Planning | Claude's reasoning text |
+| Color | Category | Includes |
+|-------|----------|---------|
+| 🔵 Blue | **Tool** | `Read` 📖 `Write` 💾 `Edit` 🔄 `Bash` 🖥️ `Glob` 🔎 `Grep` 🔍 `Ls` 🗂️ `WebSearch` 🌐 ... |
+| 🩵 Cyan | **LLM Call** | Every model invocation — tokens, timing, reasoning |
+| 🟣 Purple | **Agent** | `Agent`, `Task` — spawns a sub-workflow |
+| 🟢 Green | **Skill** | Claude Code skill invocations |
+| 🔴 Red | **Interaction** | `AskUserQuestion`, `TodoWrite`, plan mode |
 
 ---
 
@@ -119,7 +118,7 @@ ccviz uninstall && rm -rf ~/.ccviz
 
 ## Roadmap
 
-- [ ] Token usage per turn
+- [x] LLM Call nodes with token usage and timing
 - [ ] Session search and filter
 - [ ] Export turn as image / shareable link
 - [ ] VS Code sidebar integration
