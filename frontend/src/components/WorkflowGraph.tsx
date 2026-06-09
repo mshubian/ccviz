@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -76,7 +76,7 @@ const TOOL_ICON: Record<string, string> = {
   Skill:            "🏷️",
 };
 
-// ── Custom node ───────────────────────────────────────────────────────────────
+// ── Node helpers ─────────────────────────────────────────────────────────────
 
 function fmtTime(ms: number) {
   return new Date(ms).toLocaleTimeString(undefined, {
@@ -84,56 +84,226 @@ function fmtTime(ms: number) {
   });
 }
 
-function ToolNode({ data }: { data: Record<string, unknown> }) {
-  const tc = data.toolCall as ToolCall;
-  const dimmed = data.dimmed as boolean;
+function fmtDur(ms: number) {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
+/** Extract the most meaningful param from input_raw for display on node */
+function extractKeyParam(toolName: string, inputRaw: string): string {
+  try {
+    const obj = JSON.parse(inputRaw);
+    const val = (k: string) => obj[k] ? String(obj[k]) : null;
+    switch (toolName) {
+      case "Read": case "Write": case "Edit": case "NotebookEdit":
+        return val("file_path") ?? "";
+      case "Bash":
+        return val("command") ?? "";
+      case "Glob": return val("pattern") ?? val("path") ?? "";
+      case "Grep": return val("pattern") ?? val("regex") ?? "";
+      case "Ls":   return val("path") ?? "";
+      case "WebSearch": return val("query") ?? "";
+      case "WebFetch":  return val("url") ?? "";
+      case "Agent": case "Task":
+        return val("prompt") ?? val("description") ?? "";
+      case "AskUserQuestion":
+        return val("question") ?? "";
+      case "TodoWrite": return val("todos") ? "update todos" : "";
+      default: {
+        const first = Object.values(obj)[0];
+        return first ? String(first).slice(0, 80) : "";
+      }
+    }
+  } catch {
+    return inputRaw.slice(0, 80);
+  }
+}
+
+// ── Node variants ─────────────────────────────────────────────────────────────
+
+function NodeWrapper({
+  tc, dimmed, children, onClick,
+}: {
+  tc: ToolCall; dimmed: boolean; children: React.ReactNode; onClick: () => void;
+}) {
   const colorKey = tc.node_type === "llm_call" ? "llm_call"
     : tc.node_type !== "tool" ? tc.node_type
     : tc.tool_type;
-  const colors = TYPE_COLOR[colorKey] ?? TYPE_COLOR.other;
+  const colors = TYPE_COLOR[colorKey] ?? C.tool;
   const isPulse = tc.status === "running";
-  const icon = NODE_TYPE_ICON[tc.node_type] ?? TOOL_ICON[tc.tool_name] ?? STATUS_ICON[tc.status] ?? "•";
-
-  const timeLabel = tc.started_at
-    ? tc.duration_ms != null
-      ? `${fmtTime(tc.started_at)} · ${tc.duration_ms}ms`
-      : fmtTime(tc.started_at)
-    : "";
-
   return (
     <div
       className={`tool-node ${isPulse ? "pulse" : ""}`}
-      style={{
-        background: colors.bg,
-        borderColor: colors.border,
-        opacity: dimmed ? 0.25 : 1,
-        transition: "opacity 0.15s",
-      }}
-      onClick={data.onClick as () => void}
-      title={`${tc.tool_name}\nStart: ${tc.started_at ? fmtTime(tc.started_at) : "—"}${tc.ended_at ? `\nEnd: ${fmtTime(tc.ended_at)}` : ""}${tc.duration_ms != null ? `\nDuration: ${tc.duration_ms}ms` : ""}`}
+      style={{ background: colors.bg, borderColor: colors.border, opacity: dimmed ? 0.2 : 1, transition: "opacity 0.15s" }}
+      onClick={onClick}
     >
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
-      <div className="tool-node-header" style={{ color: colors.text }}>
-        <span className="tool-node-icon">{icon}</span>
-        <span className="tool-node-name">{tc.tool_name}</span>
-      </div>
-      <div className="tool-node-summary">{tc.input_summary}</div>
-      {timeLabel && (
-        <div className="tool-node-time" style={{ color: colors.text }}>
-          {timeLabel}
-        </div>
-      )}
+      {children}
       <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
     </div>
   );
+}
+
+/** LLM Call node — model tag + tokens + start/end/duration */
+function LLMNode({ tc, dimmed, onClick }: { tc: ToolCall; dimmed: boolean; onClick: () => void }) {
+  const colors = C.llm;
+  let model = "";
+  let tokIn = 0, tokOut = 0;
+  if (tc.llm_meta) {
+    try {
+      const m = JSON.parse(tc.llm_meta);
+      model = String(m.model ?? "");
+      tokIn = Number(m.tokens_in ?? 0);
+      tokOut = Number(m.tokens_out ?? 0);
+      for (const p of ["aws.", "us.", "eu.", "ap."]) {
+        if (model.startsWith(p)) model = model.slice(p.length);
+      }
+      if (model.startsWith("claude-")) model = model.slice(7);
+    } catch {}
+  }
+  return (
+    <NodeWrapper tc={tc} dimmed={dimmed} onClick={onClick}>
+      <div className="node-header" style={{ color: colors.text }}>
+        <span className="node-icon">🤖</span>
+        <span className="node-title">LLM Call</span>
+        {model && (
+          <span className="node-tag" style={{ color: colors.text, borderColor: colors.border }}>{model}</span>
+        )}
+      </div>
+      <div className="node-divider" style={{ borderColor: colors.border }} />
+      <div className="llm-detail-rows" style={{ color: colors.text }}>
+        <div className="llm-row">
+          <span className="llm-label">Tokens</span>
+          <span className="llm-val">IN <strong>{tokIn.toLocaleString()}</strong> · OUT <strong>{tokOut.toLocaleString()}</strong></span>
+        </div>
+        <div className="llm-row">
+          <span className="llm-label">Start</span>
+          <span className="llm-val">{tc.started_at ? fmtTime(tc.started_at) : "—"}</span>
+        </div>
+        <div className="llm-row">
+          <span className="llm-label">End</span>
+          <span className="llm-val">{tc.ended_at ? fmtTime(tc.ended_at) : "—"}</span>
+        </div>
+        <div className="llm-row">
+          <span className="llm-label">Duration</span>
+          <span className="llm-val"><strong>{tc.duration_ms != null ? fmtDur(tc.duration_ms) : "—"}</strong></span>
+        </div>
+      </div>
+    </NodeWrapper>
+  );
+}
+
+/** Tool node — shows tool name, key param, time */
+function ToolNodeCard({ tc, dimmed, onClick }: { tc: ToolCall; dimmed: boolean; onClick: () => void }) {
+  const colors = C.tool;
+  const icon = TOOL_ICON[tc.tool_name] ?? "🔧";
+  const keyParam = extractKeyParam(tc.tool_name, tc.input_raw);
+  // shorten file paths: show only last 2 segments
+  const displayParam = keyParam.startsWith("/")
+    ? keyParam.split("/").slice(-2).join("/")
+    : keyParam.slice(0, 80);
+  return (
+    <NodeWrapper tc={tc} dimmed={dimmed} onClick={onClick}>
+      <div className="node-header" style={{ color: colors.text }}>
+        <span className="node-icon">{icon}</span>
+        <span className="node-title">Tools</span>
+        <span className="node-tag" style={{ color: colors.text, borderColor: colors.border }}>{tc.tool_name}</span>
+        {tc.status === "running" && <span className="node-status-badge running">running</span>}
+        {tc.status === "error" && <span className="node-status-badge error">error</span>}
+      </div>
+      <div className="node-divider" style={{ borderColor: colors.border }} />
+      {displayParam && (
+        <div className="node-param">{displayParam}</div>
+      )}
+      <div className="node-time">
+        {tc.started_at ? fmtTime(tc.started_at) : ""}
+        {tc.duration_ms != null && <span className="node-dur"> · {fmtDur(tc.duration_ms)}</span>}
+      </div>
+    </NodeWrapper>
+  );
+}
+
+/** Agent node — shows sub-flow badge and prompt */
+function AgentNodeCard({ tc, dimmed, onClick }: { tc: ToolCall; dimmed: boolean; onClick: () => void }) {
+  const colors = C.agent;
+  const prompt = extractKeyParam(tc.tool_name, tc.input_raw).slice(0, 70);
+  return (
+    <NodeWrapper tc={tc} dimmed={dimmed} onClick={onClick}>
+      <div className="node-header" style={{ color: colors.text }}>
+        <span className="node-icon">🤖</span>
+        <span className="node-title">{tc.tool_name}</span>
+        <span className="node-tag sub-flow" style={{ color: colors.text, borderColor: colors.border }}>sub-flow →</span>
+      </div>
+      <div className="node-divider" style={{ borderColor: colors.border }} />
+      {prompt && <div className="node-param">{prompt}</div>}
+      <div className="node-time">
+        {tc.started_at ? fmtTime(tc.started_at) : ""}
+        {tc.duration_ms != null && <span className="node-dur"> · {fmtDur(tc.duration_ms)}</span>}
+      </div>
+    </NodeWrapper>
+  );
+}
+
+/** Skill node */
+function SkillNodeCard({ tc, dimmed, onClick }: { tc: ToolCall; dimmed: boolean; onClick: () => void }) {
+  const colors = C.skill;
+  const param = extractKeyParam(tc.tool_name, tc.input_raw).slice(0, 70);
+  return (
+    <NodeWrapper tc={tc} dimmed={dimmed} onClick={onClick}>
+      <div className="node-header" style={{ color: colors.text }}>
+        <span className="node-icon">🏷️</span>
+        <span className="node-title">Skills</span>
+        <span className="node-tag" style={{ color: colors.text, borderColor: colors.border }}>{tc.tool_name}</span>
+      </div>
+      <div className="node-divider" style={{ borderColor: colors.border }} />
+      {param && <div className="node-param">{param}</div>}
+      <div className="node-time">
+        {tc.started_at ? fmtTime(tc.started_at) : ""}
+        {tc.duration_ms != null && <span className="node-dur"> · {fmtDur(tc.duration_ms)}</span>}
+      </div>
+    </NodeWrapper>
+  );
+}
+
+/** Interaction node — shows question/action and status badge */
+function InteractionNodeCard({ tc, dimmed, onClick }: { tc: ToolCall; dimmed: boolean; onClick: () => void }) {
+  const colors = C.interaction;
+  const icon = TOOL_ICON[tc.tool_name] ?? "❓";
+  const param = extractKeyParam(tc.tool_name, tc.input_raw).slice(0, 70);
+  const statusLabel = tc.status === "running" ? "waiting…" : tc.status === "done" ? "answered" : tc.status;
+  return (
+    <NodeWrapper tc={tc} dimmed={dimmed} onClick={onClick}>
+      <div className="node-header" style={{ color: colors.text }}>
+        <span className="node-icon">{icon}</span>
+        <span className="node-title">{tc.tool_name}</span>
+        <span className="node-tag" style={{ color: colors.text, borderColor: colors.border }}>{statusLabel}</span>
+      </div>
+      <div className="node-divider" style={{ borderColor: colors.border }} />
+      {param && <div className="node-param">{param}</div>}
+      {tc.started_at && <div className="node-time">{fmtTime(tc.started_at)}</div>}
+    </NodeWrapper>
+  );
+}
+
+// ── Router — pick the right card by node_type / tool_type ────────────────────
+
+function ToolNode({ data }: { data: Record<string, unknown> }) {
+  const tc = data.toolCall as ToolCall;
+  const dimmed = data.dimmed as boolean;
+  const onClick = data.onClick as () => void;
+
+  if (tc.node_type === "llm_call")      return <LLMNode tc={tc} dimmed={dimmed} onClick={onClick} />;
+  if (tc.tool_type === "agent")         return <AgentNodeCard tc={tc} dimmed={dimmed} onClick={onClick} />;
+  if (tc.tool_type === "skill")         return <SkillNodeCard tc={tc} dimmed={dimmed} onClick={onClick} />;
+  if (tc.tool_type === "interaction")   return <InteractionNodeCard tc={tc} dimmed={dimmed} onClick={onClick} />;
+  return <ToolNodeCard tc={tc} dimmed={dimmed} onClick={onClick} />;
 }
 
 const nodeTypes = { toolNode: ToolNode };
 
 // ── Layout ────────────────────────────────────────────────────────────────────
 
-const NODE_W = 190;
-const NODE_H = 82;
+const NODE_W = 220;
+const NODE_H = 120;  // LLM nodes are taller; layout uses this as base height
 const V_GAP = 20;
 const COL_GAP = 60;
 

@@ -213,41 +213,103 @@ body {
 /* ── Tool nodes ───────────────────────────────────────────────── */
 .tool-node {
   border: 1px solid;
-  border-radius: 6px;
-  padding: 8px 10px;
+  border-radius: 8px;
+  padding: 0;
   cursor: pointer;
-  width: 180px;
-  transition: opacity 0.15s;
+  width: 220px;
+  overflow: hidden;
+  transition: opacity 0.15s, box-shadow 0.15s;
 }
-.tool-node:hover { opacity: 0.85; }
+.tool-node:hover { box-shadow: 0 0 0 1px rgba(255,255,255,0.15); }
 
-.tool-node-header {
+/* header row */
+.node-header {
   display: flex;
   align-items: center;
   gap: 5px;
+  padding: 7px 9px 5px;
   font-weight: 600;
   font-size: 12px;
 }
-.tool-node-icon { font-size: 11px; }
-.tool-node-name { flex: 1; }
-.tool-node-summary {
-  margin-top: 4px;
+.node-icon  { font-size: 12px; flex-shrink: 0; }
+.node-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.node-tag {
+  font-size: 9px;
+  font-weight: 500;
+  border: 1px solid;
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.node-tag.sub-flow { opacity: 1; }
+
+/* divider */
+.node-divider {
+  border: none;
+  border-top: 1px solid;
+  opacity: 0.3;
+  margin: 0;
+}
+
+/* key param line */
+.node-param {
+  padding: 4px 9px 2px;
   font-size: 10px;
   color: #9ca3af;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tool-node-duration {
-  margin-top: 3px;
+
+/* time / duration footer */
+.node-time {
+  padding: 2px 9px 6px;
   font-size: 10px;
-  text-align: right;
+  opacity: 0.6;
 }
-.tool-node-time {
-  margin-top: 2px;
+.node-dur { opacity: 0.9; }
+
+/* LLM detail rows */
+.llm-detail-rows {
+  padding: 4px 9px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.llm-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: 10px;
-  opacity: 0.7;
 }
+.llm-label {
+  width: 52px;
+  flex-shrink: 0;
+  opacity: 0.5;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.llm-val { flex: 1; }
+.llm-val strong { font-weight: 700; }
+
+/* status badges inside node */
+.node-status-badge {
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.node-status-badge.running { background: #1e3a5f; color: #93c5fd; }
+.node-status-badge.error   { background: #450a0a; color: #fca5a5; }
+
+/* legacy — keep for compat */
+.tool-node-summary { display: none; }
+.tool-node-time    { display: none; }
+.tool-node-duration{ display: none; }
 
 @keyframes pulse-ring {
   0%   { box-shadow: 0 0 0 0 rgba(168,85,247,0.6); }

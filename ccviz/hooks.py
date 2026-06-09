@@ -106,29 +106,31 @@ def _find_context_for_tool(
       msg_idx: index of the assistant message containing this tool_use
       n_parallel: number of tool_use blocks in same assistant message
     """
-    # Index all assistant messages with their content and message-level meta
-    # msg_entries[i] = {"meta": {model, usage}, "blocks": [...]}
-    msg_entries: list[dict] = []
+    # Build a list of (transcript_idx, msg_entry) for all assistant messages
+    # so we can look ahead in transcript for user timestamps
+    msg_entries: list[tuple[int, dict]] = []
 
-    for entry in transcript:
-        if entry.get("type") != "assistant":
+    for t_idx, raw in enumerate(transcript):
+        if raw.get("type") != "assistant":
             continue
-        msg = entry.get("message", {})
+        msg = raw.get("message", {})
         content = msg.get("content", [])
+        ts_str = raw.get("timestamp", "")
         if not isinstance(content, list):
-            msg_entries.append({"meta": {}, "blocks": []})
+            msg_entries.append((t_idx, {"meta": {}, "blocks": [], "ts": ts_str}))
             continue
-        msg_entries.append({
+        msg_entries.append((t_idx, {
             "meta": {
                 "model": msg.get("model", ""),
                 "usage": msg.get("usage", {}),
             },
             "blocks": content,
-        })
+            "ts": ts_str,
+        }))
 
     # Find the n-th occurrence of this tool_use across all assistant messages
     match_count = 0
-    for msg_idx, entry in enumerate(msg_entries):
+    for msg_idx, (t_idx, entry) in enumerate(msg_entries):
         for block in entry["blocks"]:
             if not isinstance(block, dict) or block.get("type") != "tool_use":
                 continue
@@ -144,6 +146,7 @@ def _find_context_for_tool(
 
                 thinking_parts = []
                 planning_parts = []
+                tool_decisions = []  # what tools Claude decided to call
                 for b in entry["blocks"]:
                     if not isinstance(b, dict):
                         continue
@@ -153,6 +156,34 @@ def _find_context_for_tool(
                         t = b.get("text", "").strip()
                         if t:
                             planning_parts.append(t)
+                    elif b.get("type") == "tool_use":
+                        tool_decisions.append(f'{b.get("name")}({json.dumps(b.get("input", {}), ensure_ascii=False)[:80]})')
+
+                # Parse timestamp for LLM started_at
+                ts_str = entry.get("ts", "")
+                llm_started_ms = None
+                if ts_str:
+                    try:
+                        from datetime import datetime, timezone
+                        dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                        llm_started_ms = int(dt.timestamp() * 1000)
+                    except Exception:
+                        pass
+
+                # Look ahead in transcript (from t_idx) for next user entry
+                # Its timestamp ≈ when LLM response was fully received
+                llm_ended_ms = None
+                for ahead in transcript[t_idx + 1:]:
+                    if ahead.get("type") == "user":
+                        ahead_ts = ahead.get("timestamp", "")
+                        if ahead_ts:
+                            try:
+                                from datetime import datetime
+                                dt2 = datetime.fromisoformat(ahead_ts.replace("Z", "+00:00"))
+                                llm_ended_ms = int(dt2.timestamp() * 1000)
+                            except Exception:
+                                pass
+                        break
 
                 llm_meta = {
                     "model": meta.get("model", ""),
@@ -160,6 +191,9 @@ def _find_context_for_tool(
                     "tokens_out": usage.get("output_tokens", 0),
                     "thinking": "\n\n".join(thinking_parts),
                     "planning": "\n\n".join(planning_parts),
+                    "tool_decisions": tool_decisions,
+                    "started_ms": llm_started_ms,
+                    "ended_ms": llm_ended_ms,
                 }
 
                 # Parallel detection
@@ -168,7 +202,7 @@ def _find_context_for_tool(
                     if isinstance(b, dict) and b.get("type") == "tool_use"
                 )
 
-                return llm_meta, msg_idx, n_parallel
+                return llm_meta, msg_idx, n_parallel  # t_idx no longer needed externally
 
             match_count += 1
 
@@ -207,24 +241,37 @@ def handle_pre(payload: dict) -> None:
             # Insert LLM Call node once per assistant message (shared by all parallel tools)
             if llm_key not in state:
                 state[llm_key] = True
-                ts = db.now_ms()
                 model = llm_meta.get("model", "")
                 tokens_in = llm_meta.get("tokens_in", 0)
                 tokens_out = llm_meta.get("tokens_out", 0)
                 thinking = llm_meta.get("thinking", "")
                 planning = llm_meta.get("planning", "")
+                tool_decisions = llm_meta.get("tool_decisions", [])
+                started_ms = llm_meta.get("started_ms") or db.now_ms()
+                ended_ms = llm_meta.get("ended_ms") or started_ms
+                duration = ended_ms - started_ms if ended_ms > started_ms else 0
 
-                # Summary shown on node: "sonnet-4.6 · 1234→56 tokens"
-                short_model = model.split(".")[-1] if "." in model else model
+                # Summary shown on node
+                # "aws.claude-sonnet-4.6" → "claude-sonnet-4.6"
+                # "claude-sonnet-4.6" → "sonnet-4.6"
+                short_model = model
+                for prefix in ("aws.", "us.", "eu.", "ap."):
+                    if short_model.startswith(prefix):
+                        short_model = short_model[len(prefix):]
+                if short_model.startswith("claude-"):
+                    short_model = short_model[len("claude-"):]
                 summary = f"{short_model} · {tokens_in}→{tokens_out} tok"
 
-                # Full content for detail panel
-                detail_parts = []
+                # input = reasoning (thinking + planning)
+                input_parts = []
                 if thinking:
-                    detail_parts.append(f"[Thinking]\n{thinking}")
+                    input_parts.append(f"[Thinking]\n{thinking}")
                 if planning:
-                    detail_parts.append(f"[Planning]\n{planning}")
-                detail = "\n\n".join(detail_parts) if detail_parts else "(no reasoning)"
+                    input_parts.append(f"[Planning]\n{planning}")
+                input_detail = "\n\n".join(input_parts) if input_parts else "(no reasoning recorded)"
+
+                # output = what tools Claude decided to call
+                output_detail = "\n".join(tool_decisions) if tool_decisions else ""
 
                 with db.connection() as conn:
                     seq_row = conn.execute(
@@ -235,13 +282,16 @@ def handle_pre(payload: dict) -> None:
                     conn.execute("""
                         INSERT INTO tool_calls
                             (session_id, turn_id, seq, tool_name, tool_type, node_type,
-                             input_summary, input_raw, llm_meta,
-                             status, started_at, ended_at, duration_ms)
-                        VALUES (?, ?, ?, 'LLM Call', 'llm', 'llm_call', ?, ?, ?, 'done', ?, ?, 0)
+                             input_summary, input_raw, output_summary, output_raw,
+                             llm_meta, status, started_at, ended_at, duration_ms)
+                        VALUES (?, ?, ?, 'LLM Call', 'llm', 'llm_call',
+                                ?, ?, ?, ?,
+                                ?, 'done', ?, ?, ?)
                     """, (session_id, turn_id, next_seq,
-                          summary, detail,
+                          summary, input_detail,
+                          output_detail[:120], output_detail,
                           json.dumps(llm_meta),
-                          ts, ts))
+                          started_ms, ended_ms, duration))
 
             # Parallel group
             if n_parallel > 1:
@@ -315,12 +365,94 @@ def handle_stop(payload: dict) -> None:
     from ccviz import db
 
     session_id = payload.get("session_id", "unknown")
+    transcript_path = payload.get("transcript_path", "")
     db.init_schema()
     db.end_session(session_id)
+
+    # For turns with no tool calls (pure text response), insert a single LLM Call node
+    # so the turn isn't empty in the UI
+    if transcript_path:
+        _backfill_text_only_turns(session_id, transcript_path)
 
     p = _state_path(session_id)
     if p.exists():
         p.unlink(missing_ok=True)
+
+
+def _backfill_text_only_turns(session_id: str, transcript_path: str) -> None:
+    """Insert LLM Call nodes for turns that had no tool calls (text-only responses)."""
+    from ccviz import db
+
+    transcript = _read_transcript(transcript_path)
+    turns = db.list_turns(session_id)
+
+    for turn in turns:
+        tcs = db.list_tool_calls(turn["id"])
+        if tcs:
+            continue  # already has nodes
+
+        # Find the last assistant message that has text (no tool_use)
+        for raw in reversed(transcript):
+            if raw.get("type") != "assistant":
+                continue
+            msg = raw.get("message", {})
+            content = msg.get("content", [])
+            if not isinstance(content, list):
+                continue
+            has_tool = any(b.get("type") == "tool_use" for b in content if isinstance(b, dict))
+            if has_tool:
+                continue
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            if not texts:
+                continue
+
+            usage = msg.get("usage", {})
+            model = msg.get("model", "")
+            short_model = model
+            for prefix in ("aws.", "us.", "eu.", "ap."):
+                if short_model.startswith(prefix):
+                    short_model = short_model[len(prefix):]
+            if short_model.startswith("claude-"):
+                short_model = short_model[len("claude-"):]
+
+            tokens_in = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
+            tokens_out = usage.get("output_tokens", 0)
+            summary = f"{short_model} · {tokens_in}→{tokens_out} tok"
+            response_text = "\n\n".join(t for t in texts if t.strip())
+
+            ts_str = raw.get("timestamp", "")
+            ts = db.now_ms()
+            if ts_str:
+                try:
+                    from datetime import datetime
+                    dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    ts = int(dt.timestamp() * 1000)
+                except Exception:
+                    pass
+
+            llm_meta = {
+                "model": model,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "thinking": "",
+                "planning": "",
+                "tool_decisions": [],
+            }
+
+            with db.connection() as conn:
+                conn.execute("""
+                    INSERT INTO tool_calls
+                        (session_id, turn_id, seq, tool_name, tool_type, node_type,
+                         input_summary, input_raw, output_summary, output_raw,
+                         llm_meta, status, started_at, ended_at, duration_ms)
+                    VALUES (?, ?, 0, 'LLM Call', 'llm', 'llm_call',
+                            ?, ?, ?, ?,
+                            ?, 'done', ?, ?, 0)
+                """, (session_id, turn["id"],
+                      summary, "(text-only response — no tool calls)",
+                      response_text[:120], response_text,
+                      json.dumps(llm_meta), ts, ts))
+            break
 
 
 def main() -> None:

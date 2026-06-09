@@ -89,9 +89,15 @@ def test_classify_tool():
     from ccviz.db import classify_tool
 
     assert classify_tool("Bash") == "shell"
-    assert classify_tool("Read") == "file"
+    assert classify_tool("Read") == "file_read"
+    assert classify_tool("Write") == "file_write"
+    assert classify_tool("Edit") == "file_edit"
+    assert classify_tool("Grep") == "file_search"
     assert classify_tool("Agent") == "agent"
+    assert classify_tool("Task") == "agent"
+    assert classify_tool("Skill") == "skill"
     assert classify_tool("WebSearch") == "search"
+    assert classify_tool("AskUserQuestion") == "interaction"
     assert classify_tool("SomethingUnknown") == "other"
 
 
