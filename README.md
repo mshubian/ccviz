@@ -1,8 +1,12 @@
 # ccviz
 
-**Real-time workflow visualization for Claude Code.**
+**See inside every Claude Code session — tool calls, thinking, parallel execution, all in one interactive graph.**
 
-See exactly what Claude did for each of your requests — every tool call, thinking step, and parallel execution — rendered as an interactive DAG in your browser.
+[![PyPI version](https://img.shields.io/pypi/v/ccviz?color=blue)](https://pypi.org/project/ccviz/)
+[![Python](https://img.shields.io/pypi/pyversions/ccviz)](https://pypi.org/project/ccviz/)
+[![License](https://img.shields.io/github/license/mshubian/ccviz)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/mshubian/ccviz/ci.yml?label=CI)](https://github.com/mshubian/ccviz/actions)
+[![PyPI downloads](https://img.shields.io/pypi/dm/ccviz?color=green)](https://pypi.org/project/ccviz/)
 
 ![ccviz screenshot](assets/ccviz.png)
 
@@ -13,6 +17,7 @@ See exactly what Claude did for each of your requests — every tool call, think
 ```bash
 pip install ccviz
 ccviz start
+# → http://localhost:7842 opens automatically
 ```
 
 Requires **Python ≥ 3.10**. No Node.js needed.
@@ -23,15 +28,15 @@ Requires **Python ≥ 3.10**. No Node.js needed.
 
 | Feature | Details |
 |---------|---------|
-| **Per-turn workflow graph** | Each user message gets its own DAG — no more scrolling through one giant session |
+| **Per-turn workflow graph** | Each user message gets its own DAG — no more one giant session |
 | **Parallel execution** | Parallel tool calls render side-by-side in the same column |
 | **Thinking & planning nodes** | Claude's reasoning steps appear inline between tool calls |
-| **Near-real-time** | New nodes appear within 2–5 seconds as Claude executes |
+| **Near-real-time updates** | New nodes appear within 2–5 seconds as Claude executes |
 | **Node detail panel** | Click any node to see full input/output with JSON formatting |
 | **Filter & search** | Filter by tool type or search across all nodes in the current turn |
-| **Keyboard navigation** | `←` `→` to switch between turns |
+| **Keyboard navigation** | `←` `→` to jump between turns |
 
-### Node Types
+### Node Colors
 
 | Color | Type | Tools |
 |-------|------|-------|
@@ -48,15 +53,14 @@ Requires **Python ≥ 3.10**. No Node.js needed.
 ## Quick Start
 
 ```bash
-# 1. Install and start
+# 1. Install and launch
 pip install ccviz
 ccviz start
-# Opens http://localhost:7842 automatically
 
-# 2. Use Claude Code as normal
+# 2. Use Claude Code as normal in another terminal
 claude
 
-# 3. Watch the workflow appear in your browser
+# 3. Open http://localhost:7842 — select a session and turn to see the graph
 ```
 
 ---
@@ -64,18 +68,23 @@ claude
 ## How It Works
 
 ```
-Claude Code  →  Hooks (UserPromptSubmit / PreToolUse / PostToolUse / Stop)
-                      │
-                      ▼
-               ~/.ccviz/db.sqlite
-                      │
-                      ▼
-            ccviz server :7842  →  SSE  →  Browser (React Flow)
+You type a message
+      │
+      ▼  UserPromptSubmit hook → new Turn created
+Claude thinks & calls tools
+      │
+      ├──  PreToolUse hook  → node inserted (status: running)
+      │    [tool executes]
+      └──  PostToolUse hook → node updated  (status: done, duration)
+      │
+      ▼  Stop hook → session marked ended
+~/.ccviz/db.sqlite
+      │
+      ▼  SSE (2-5s)
+http://localhost:7842  (React Flow DAG)
 ```
 
-`ccviz start` injects four hooks into `~/.claude/settings.json` (global). Each hook fires at key moments, writing structured data to a local SQLite database. The browser subscribes via SSE and updates the graph incrementally — no page refresh needed.
-
-All data stays on your machine. Nothing is sent off-device.
+`ccviz start` injects four hooks into `~/.claude/settings.json` (global, all projects). All data stays on your machine — nothing is sent off-device.
 
 ---
 
@@ -96,15 +105,27 @@ Default port: **7842**
 
 ```
 ~/.ccviz/
-├── db.sqlite      # all sessions, turns, tool calls
+├── db.sqlite      # sessions, turns, tool calls
 └── server.log     # server stderr
 ```
 
-To remove everything:
+To wipe everything:
 
 ```bash
 ccviz uninstall && rm -rf ~/.ccviz
 ```
+
+---
+
+## Roadmap
+
+- [ ] Token usage per turn
+- [ ] Session search and filter
+- [ ] Export turn as image / shareable link
+- [ ] VS Code sidebar integration
+- [ ] Multi-machine / remote session support
+
+Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
@@ -117,19 +138,21 @@ pip install -e ".[dev]"
 pytest tests/ -v
 ```
 
-Frontend (optional — pre-built assets ship with the package):
+Frontend (pre-built assets ship with the package, rebuild only if you change UI):
 
 ```bash
 cd frontend
 npm install
-npm run dev     # dev server :5173, proxies /api → :7842
+npm run dev     # :5173, proxies /api → :7842
 npm run build   # outputs to ccviz/frontend/
 ```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for full details.
 
 ---
 
 ## License
 
 MIT © [mshubian](https://github.com/mshubian)
+
+---
+
+> If ccviz is useful to you, a ⭐ on GitHub goes a long way — thank you!

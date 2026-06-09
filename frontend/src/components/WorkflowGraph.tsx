@@ -18,15 +18,31 @@ import type { ToolCall } from "../types";
 
 // ── Colors & icons ────────────────────────────────────────────────────────────
 
+// ── 5 node categories ────────────────────────────────────────────────────────
+// LLM · Tool · Agent · Skill · Interaction
+// (thinking/planning are internal LLM sub-types, shown via LLM Call node)
+
+const C = {
+  llm:         { bg: "#0e2a2a", border: "#06b6d4", text: "#67e8f9" }, // cyan
+  tool:        { bg: "#1c3452", border: "#3b82f6", text: "#93c5fd" }, // blue
+  agent:       { bg: "#2d1c4a", border: "#a855f7", text: "#d8b4fe" }, // purple
+  skill:       { bg: "#1a2e1a", border: "#4ade80", text: "#bbf7d0" }, // green
+  interaction: { bg: "#3a1a1a", border: "#ef4444", text: "#fca5a5" }, // red
+  meta:        { bg: "#1a1a2e", border: "#6366f1", text: "#a5b4fc" }, // indigo (thinking/planning)
+};
+
 const TYPE_COLOR: Record<string, { bg: string; border: string; text: string }> = {
-  file:        { bg: "#1c3a5e", border: "#3b82f6", text: "#93c5fd" },
-  shell:       { bg: "#3a1c0e", border: "#f97316", text: "#fdba74" },
-  search:      { bg: "#1a3a1c", border: "#22c55e", text: "#86efac" },
-  agent:       { bg: "#2d1c4a", border: "#a855f7", text: "#d8b4fe" },
-  interaction: { bg: "#3a1a1a", border: "#ef4444", text: "#fca5a5" },
-  thinking:    { bg: "#1a1a2e", border: "#6366f1", text: "#a5b4fc" },
-  planning:    { bg: "#2a1f0e", border: "#eab308", text: "#fde047" },
-  other:       { bg: "#1e2330", border: "#6b7280", text: "#9ca3af" },
+  // LLM
+  llm: C.llm, llm_call: C.llm, thinking: C.meta, planning: C.meta,
+  // Tool (all tool sub-types share one color, icon differentiates)
+  file_read: C.tool, file_write: C.tool, file_edit: C.tool, file_search: C.tool,
+  shell: C.tool, search: C.tool, memory: C.tool, other: C.tool,
+  // Agent
+  agent: C.agent,
+  // Skill
+  skill: C.skill,
+  // Interaction
+  interaction: C.interaction,
 };
 
 const STATUS_ICON: Record<string, string> = {
@@ -35,21 +51,54 @@ const STATUS_ICON: Record<string, string> = {
 const NODE_TYPE_ICON: Record<string, string> = {
   thinking: "💭", planning: "📝",
 };
+// Per-tool icons (tool_name → icon)
 const TOOL_ICON: Record<string, string> = {
-  AskUserQuestion: "❓",
-  EnterPlanMode: "📐", ExitPlanMode: "📐",
-  TodoWrite: "☑", TodoRead: "☑",
+  "LLM Call":       "🤖",
+  Read:             "📖",
+  Write:            "💾",
+  Edit:             "🔄",
+  NotebookEdit:     "🔄",
+  Bash:             "🖥️",
+  Glob:             "🔎",
+  Grep:             "🔍",
+  Ls:               "🗂️",
+  WebSearch:        "🌐",
+  WebFetch:         "🌐",
+  Agent:            "🤖",
+  Task:             "🤖",
+  AskUserQuestion:  "❓",
+  EnterPlanMode:    "📐",
+  ExitPlanMode:     "📐",
+  TodoWrite:        "📋",
+  TodoRead:         "📋",
+  MemoryWrite:      "💾",
+  MemoryRead:       "💾",
+  Skill:            "🏷️",
 };
 
 // ── Custom node ───────────────────────────────────────────────────────────────
 
+function fmtTime(ms: number) {
+  return new Date(ms).toLocaleTimeString(undefined, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+}
+
 function ToolNode({ data }: { data: Record<string, unknown> }) {
   const tc = data.toolCall as ToolCall;
   const dimmed = data.dimmed as boolean;
-  const colorKey = tc.node_type !== "tool" ? tc.node_type : tc.tool_type;
+  const colorKey = tc.node_type === "llm_call" ? "llm_call"
+    : tc.node_type !== "tool" ? tc.node_type
+    : tc.tool_type;
   const colors = TYPE_COLOR[colorKey] ?? TYPE_COLOR.other;
   const isPulse = tc.status === "running";
   const icon = NODE_TYPE_ICON[tc.node_type] ?? TOOL_ICON[tc.tool_name] ?? STATUS_ICON[tc.status] ?? "•";
+
+  const timeLabel = tc.started_at
+    ? tc.duration_ms != null
+      ? `${fmtTime(tc.started_at)} · ${tc.duration_ms}ms`
+      : fmtTime(tc.started_at)
+    : "";
 
   return (
     <div
@@ -61,7 +110,7 @@ function ToolNode({ data }: { data: Record<string, unknown> }) {
         transition: "opacity 0.15s",
       }}
       onClick={data.onClick as () => void}
-      title={`${tc.tool_name} · ${tc.duration_ms != null ? tc.duration_ms + "ms" : tc.status}`}
+      title={`${tc.tool_name}\nStart: ${tc.started_at ? fmtTime(tc.started_at) : "—"}${tc.ended_at ? `\nEnd: ${fmtTime(tc.ended_at)}` : ""}${tc.duration_ms != null ? `\nDuration: ${tc.duration_ms}ms` : ""}`}
     >
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
       <div className="tool-node-header" style={{ color: colors.text }}>
@@ -69,9 +118,9 @@ function ToolNode({ data }: { data: Record<string, unknown> }) {
         <span className="tool-node-name">{tc.tool_name}</span>
       </div>
       <div className="tool-node-summary">{tc.input_summary}</div>
-      {tc.duration_ms != null && (
-        <div className="tool-node-duration" style={{ color: colors.text }}>
-          {tc.duration_ms}ms
+      {timeLabel && (
+        <div className="tool-node-time" style={{ color: colors.text }}>
+          {timeLabel}
         </div>
       )}
       <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
@@ -83,8 +132,8 @@ const nodeTypes = { toolNode: ToolNode };
 
 // ── Layout ────────────────────────────────────────────────────────────────────
 
-const NODE_W = 180;
-const NODE_H = 72;
+const NODE_W = 190;
+const NODE_H = 82;
 const V_GAP = 20;
 const COL_GAP = 60;
 
@@ -180,13 +229,11 @@ function buildLayout(toolCalls: ToolCall[]): { nodes: Node[]; edges: Edge[] } {
 
 const FILTER_TYPES = [
   { key: "all",         label: "All" },
-  { key: "file",        label: "File" },
-  { key: "shell",       label: "Shell" },
-  { key: "search",      label: "Search" },
-  { key: "agent",       label: "Agent" },
-  { key: "interaction", label: "Interact" },
-  { key: "thinking",    label: "Thinking" },
-  { key: "planning",    label: "Planning" },
+  { key: "llm",         label: "🤖 LLM" },
+  { key: "tool",        label: "🔧 Tool" },
+  { key: "agent",       label: "🤖 Agent" },
+  { key: "skill",       label: "🏷️ Skill" },
+  { key: "interaction", label: "❓ Interaction" },
 ];
 
 interface FilterBarProps {
@@ -239,7 +286,12 @@ function InnerGraph({ toolCalls, filter, search, onNodeClick }: InnerProps) {
   const matchedIds = new Set<string>(
     toolCalls
       .filter((tc) => {
-        const typeKey = tc.node_type !== "tool" ? tc.node_type : tc.tool_type;
+        const rawKey = tc.node_type === "llm_call" ? "llm"
+          : tc.node_type !== "tool" ? tc.node_type
+          : tc.tool_type;
+        // collapse all tool sub-types → "tool" for filter
+        const TOOL_TYPES = new Set(["file_read","file_write","file_edit","file_search","shell","search","memory","other"]);
+        const typeKey = TOOL_TYPES.has(rawKey) ? "tool" : rawKey;
         const typeOk = filter === "all" || typeKey === filter;
         const searchOk =
           !search ||

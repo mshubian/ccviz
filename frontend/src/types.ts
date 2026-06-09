@@ -23,8 +23,11 @@ export interface ToolCall {
   turn_id: number;
   seq: number;
   tool_name: string;
-  tool_type: "file" | "shell" | "search" | "agent" | "interaction" | "thinking" | "planning" | "other";
-  node_type: "tool" | "thinking" | "planning";
+  tool_type: "file_read" | "file_write" | "file_edit" | "file_search"
+           | "shell" | "search" | "agent" | "interaction"
+           | "memory" | "skill" | "llm" | "other";
+  node_type: "tool" | "llm_call" | "thinking" | "planning";
+  llm_meta: string | null;
   input_summary: string;
   input_raw: string;
   output_summary: string;

@@ -94,89 +94,85 @@ def _find_context_for_tool(
     tool_name: str,
     tool_input: dict,
     occurrence_index: int,
-) -> tuple[list[tuple[str, str]], str | None]:
+) -> tuple | None:
     """
     Scan transcript for the n-th occurrence of tool_name+tool_input.
 
-    Returns:
-      - preceding: list of (node_type, content) blocks that appear
-                   immediately before this tool_use in the same assistant turn
-      - parallel_group_id: shared UUID if this assistant message has multiple
-                            tool_use blocks (parallel calls), else None
+    Returns a tuple:
+      (llm_meta, parallel_group_id, msg_idx, n_parallel)
+
+      llm_meta: dict with model, tokens_in, tokens_out, thinking, planning
+      parallel_group_id: shared UUID if parallel calls, else None
+      msg_idx: index of the assistant message containing this tool_use
+      n_parallel: number of tool_use blocks in same assistant message
     """
-    # Build a flat list of events in order
-    # Each element: ("thinking"|"text"|"tool_use", content_or_name, assistant_msg_idx)
-    events: list[tuple[str, str, int]] = []
-    assistant_msg_idx = 0
+    # Index all assistant messages with their content and message-level meta
+    # msg_entries[i] = {"meta": {model, usage}, "blocks": [...]}
+    msg_entries: list[dict] = []
 
     for entry in transcript:
         if entry.get("type") != "assistant":
             continue
-        content = entry.get("message", {}).get("content", [])
+        msg = entry.get("message", {})
+        content = msg.get("content", [])
         if not isinstance(content, list):
-            assistant_msg_idx += 1
+            msg_entries.append({"meta": {}, "blocks": []})
             continue
+        msg_entries.append({
+            "meta": {
+                "model": msg.get("model", ""),
+                "usage": msg.get("usage", {}),
+            },
+            "blocks": content,
+        })
 
-        msg_idx = assistant_msg_idx
-        assistant_msg_idx += 1
-
-        for block in content:
-            if not isinstance(block, dict):
-                continue
-            btype = block.get("type")
-            if btype == "thinking":
-                events.append(("thinking", block.get("thinking", ""), msg_idx))
-            elif btype == "text":
-                text = block.get("text", "").strip()
-                if text:
-                    events.append(("text", text, msg_idx))
-            elif btype == "tool_use":
-                events.append(("tool_use", f'{block.get("name")}||{json.dumps(block.get("input", {}))}', msg_idx))
-
-    # Find the n-th matching tool_use
+    # Find the n-th occurrence of this tool_use across all assistant messages
     match_count = 0
-    target_event_idx = None
-    target_msg_idx = None
+    for msg_idx, entry in enumerate(msg_entries):
+        for block in entry["blocks"]:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            if block.get("name") != tool_name:
+                continue
+            b_input = block.get("input", {})
+            if not _inputs_match(b_input, tool_input):
+                continue
+            if match_count == occurrence_index:
+                # Found our target — collect context from this assistant message
+                meta = entry["meta"]
+                usage = meta.get("usage", {})
 
-    for i, (etype, econtent, emsg) in enumerate(events):
-        if etype != "tool_use":
-            continue
-        name, _, input_str = econtent.partition("||")
-        if name == tool_name:
-            try:
-                b_input = json.loads(input_str)
-            except Exception:
-                b_input = {}
-            if _inputs_match(b_input, tool_input):
-                if match_count == occurrence_index:
-                    target_event_idx = i
-                    target_msg_idx = emsg
-                    break
-                match_count += 1
+                thinking_parts = []
+                planning_parts = []
+                for b in entry["blocks"]:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "thinking":
+                        thinking_parts.append(b.get("thinking", ""))
+                    elif b.get("type") == "text":
+                        t = b.get("text", "").strip()
+                        if t:
+                            planning_parts.append(t)
 
-    if target_event_idx is None:
-        return [], None
+                llm_meta = {
+                    "model": meta.get("model", ""),
+                    "tokens_in": usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0),
+                    "tokens_out": usage.get("output_tokens", 0),
+                    "thinking": "\n\n".join(thinking_parts),
+                    "planning": "\n\n".join(planning_parts),
+                }
 
-    # Collect preceding thinking/text in same assistant message or immediately before
-    preceding: list[tuple[str, str]] = []
-    for j in range(target_event_idx - 1, -1, -1):
-        etype, econtent, emsg = events[j]
-        if etype == "tool_use":
-            break  # hit another tool_use, stop
-        if etype == "thinking":
-            preceding.insert(0, ("thinking", econtent))
-        elif etype == "text":
-            preceding.insert(0, ("planning", econtent))
+                # Parallel detection
+                n_parallel = sum(
+                    1 for b in entry["blocks"]
+                    if isinstance(b, dict) and b.get("type") == "tool_use"
+                )
 
-    # Detect parallel: count tool_use blocks in same assistant message
-    same_msg_tools = [
-        e for e in events if e[0] == "tool_use" and e[2] == target_msg_idx
-    ]
-    parallel_group_id = str(uuid.uuid4()) if len(same_msg_tools) > 1 else None
+                return llm_meta, msg_idx, n_parallel
 
-    # If parallel, reuse the same group_id for all tools in this message
-    # We store a per-(session, msg_idx) group_id in state to share across hook calls
-    return preceding, parallel_group_id, target_msg_idx, len(same_msg_tools)
+            match_count += 1
+
+    return None
 
 
 # ── Hook handlers ─────────────────────────────────────────────────────────────
@@ -197,41 +193,61 @@ def handle_pre(payload: dict) -> None:
 
     state = _read_state(session_id)
     tool_occurrence = state.get(f"tool_count_{tool_name}", 0)
-
-    preceding: list[tuple[str, str]] = []
     parallel_group_id: str | None = None
 
     if transcript_path:
         transcript = _read_transcript(transcript_path)
-        result = _find_context_for_tool(
-            transcript, tool_name, tool_input, tool_occurrence
-        )
-        if len(result) == 4:
-            preceding, raw_group_id, msg_idx, n_parallel = result
+        result = _find_context_for_tool(transcript, tool_name, tool_input, tool_occurrence)
 
-            # Reuse group_id across all parallel tools in the same assistant message
+        if result is not None:
+            llm_meta, msg_idx, n_parallel = result
+            llm_key = f"llm_node_{msg_idx}"
             group_key = f"parallel_group_{msg_idx}"
+
+            # Insert LLM Call node once per assistant message (shared by all parallel tools)
+            if llm_key not in state:
+                state[llm_key] = True
+                ts = db.now_ms()
+                model = llm_meta.get("model", "")
+                tokens_in = llm_meta.get("tokens_in", 0)
+                tokens_out = llm_meta.get("tokens_out", 0)
+                thinking = llm_meta.get("thinking", "")
+                planning = llm_meta.get("planning", "")
+
+                # Summary shown on node: "sonnet-4.6 · 1234→56 tokens"
+                short_model = model.split(".")[-1] if "." in model else model
+                summary = f"{short_model} · {tokens_in}→{tokens_out} tok"
+
+                # Full content for detail panel
+                detail_parts = []
+                if thinking:
+                    detail_parts.append(f"[Thinking]\n{thinking}")
+                if planning:
+                    detail_parts.append(f"[Planning]\n{planning}")
+                detail = "\n\n".join(detail_parts) if detail_parts else "(no reasoning)"
+
+                with db.connection() as conn:
+                    seq_row = conn.execute(
+                        "SELECT COALESCE(MAX(seq), -1) + 1 AS next_seq FROM tool_calls WHERE turn_id = ?",
+                        (turn_id,)
+                    ).fetchone()
+                    next_seq = seq_row["next_seq"]
+                    conn.execute("""
+                        INSERT INTO tool_calls
+                            (session_id, turn_id, seq, tool_name, tool_type, node_type,
+                             input_summary, input_raw, llm_meta,
+                             status, started_at, ended_at, duration_ms)
+                        VALUES (?, ?, ?, 'LLM Call', 'llm', 'llm_call', ?, ?, ?, 'done', ?, ?, 0)
+                    """, (session_id, turn_id, next_seq,
+                          summary, detail,
+                          json.dumps(llm_meta),
+                          ts, ts))
+
+            # Parallel group
             if n_parallel > 1:
                 if group_key not in state:
                     state[group_key] = str(uuid.uuid4())
                 parallel_group_id = state[group_key]
-
-    # Insert preceding thinking/planning nodes
-    for node_type, content in preceding:
-        with db.connection() as conn:
-            seq_row = conn.execute(
-                "SELECT COALESCE(MAX(seq), -1) + 1 AS next_seq FROM tool_calls WHERE turn_id = ?",
-                (turn_id,)
-            ).fetchone()
-            next_seq = seq_row["next_seq"]
-            ts = db.now_ms()
-            conn.execute("""
-                INSERT INTO tool_calls
-                    (session_id, turn_id, seq, tool_name, tool_type, node_type,
-                     input_summary, input_raw, status, started_at, ended_at, duration_ms)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, 0)
-            """, (session_id, turn_id, next_seq, node_type, node_type, node_type,
-                  content[:120], content, ts, ts))
 
     # Insert the tool_call node
     tool_call_id = db.insert_tool_call_pre(

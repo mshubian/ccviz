@@ -43,6 +43,8 @@ def init_schema() -> None:
             conn.execute("ALTER TABLE tool_calls ADD COLUMN node_type TEXT NOT NULL DEFAULT 'tool'")
         if existing_cols and "parallel_group_id" not in existing_cols:
             conn.execute("ALTER TABLE tool_calls ADD COLUMN parallel_group_id TEXT")
+        if existing_cols and "llm_meta" not in existing_cols:
+            conn.execute("ALTER TABLE tool_calls ADD COLUMN llm_meta TEXT")
 
     with connection() as conn:
         conn.executescript("""
@@ -71,6 +73,7 @@ def init_schema() -> None:
                 tool_type            TEXT NOT NULL DEFAULT 'other',
                 node_type            TEXT NOT NULL DEFAULT 'tool',
                 parallel_group_id    TEXT,
+                llm_meta             TEXT,
                 input_summary        TEXT NOT NULL DEFAULT '',
                 input_raw            TEXT NOT NULL DEFAULT '',
                 output_summary       TEXT NOT NULL DEFAULT '',
@@ -95,13 +98,33 @@ def init_schema() -> None:
 # ── Tool type classification ──────────────────────────────────────────────────
 
 _TOOL_TYPE_MAP: dict[str, str] = {
-    "Read": "file", "Edit": "file", "Write": "file", "NotebookEdit": "file",
+    # File ops
+    "Read": "file_read",
+    "Write": "file_write",
+    "Edit": "file_edit",
+    "NotebookEdit": "file_edit",
+    "Glob": "file_search",
+    "Grep": "file_search",
+    "Ls": "file_search",
+    # Shell
     "Bash": "shell",
-    "WebSearch": "search", "WebFetch": "search",
-    "Agent": "agent", "Task": "agent",
+    # Web
+    "WebSearch": "search",
+    "WebFetch": "search",
+    # Agent — sub-workflow dispatch (separate category)
+    "Agent": "agent",
+    "Task": "agent",
+    # Skill — skill loading/invocation (separate category)
+    "Skill": "skill",
+    # Interaction — requires user input
     "AskUserQuestion": "interaction",
-    "EnterPlanMode": "interaction", "ExitPlanMode": "interaction",
-    "TodoWrite": "interaction", "TodoRead": "interaction",
+    "EnterPlanMode": "interaction",
+    "ExitPlanMode": "interaction",
+    "TodoWrite": "interaction",
+    "TodoRead": "interaction",
+    # Memory (Tool sub-type)
+    "MemoryWrite": "memory",
+    "MemoryRead": "memory",
 }
 
 
