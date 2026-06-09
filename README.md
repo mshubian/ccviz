@@ -1,10 +1,10 @@
 # ccviz
 
-Real-time workflow visualization for Claude Code.
+**Real-time workflow visualization for Claude Code.**
 
-See exactly what tools Claude called, in what order, and how long each step took — rendered as an interactive DAG in your browser.
+See exactly what Claude did for each of your requests — every tool call, thinking step, and parallel execution — rendered as an interactive DAG in your browser.
 
-![ccviz screenshot](https://placeholder)
+![ccviz screenshot](assets/ccviz.png)
 
 ---
 
@@ -12,155 +12,124 @@ See exactly what tools Claude called, in what order, and how long each step took
 
 ```bash
 pip install ccviz
+ccviz start
 ```
 
-Requires Python ≥ 3.10. No Node.js needed.
+Requires **Python ≥ 3.10**. No Node.js needed.
+
+---
+
+## What You Get
+
+| Feature | Details |
+|---------|---------|
+| **Per-turn workflow graph** | Each user message gets its own DAG — no more scrolling through one giant session |
+| **Parallel execution** | Parallel tool calls render side-by-side in the same column |
+| **Thinking & planning nodes** | Claude's reasoning steps appear inline between tool calls |
+| **Near-real-time** | New nodes appear within 2–5 seconds as Claude executes |
+| **Node detail panel** | Click any node to see full input/output with JSON formatting |
+| **Filter & search** | Filter by tool type or search across all nodes in the current turn |
+| **Keyboard navigation** | `←` `→` to switch between turns |
+
+### Node Types
+
+| Color | Type | Tools |
+|-------|------|-------|
+| 🔵 Blue | File ops | `Read`, `Edit`, `Write` |
+| 🟠 Orange | Shell | `Bash` |
+| 🟢 Green | Search | `WebSearch`, `WebFetch` |
+| 🟣 Purple | Agent | `Agent`, sub-agents |
+| 🔴 Red | Interaction | `AskUserQuestion`, `TodoWrite`, plan mode |
+| 🔷 Indigo | Thinking | Extended thinking blocks |
+| 🟡 Yellow | Planning | Claude's reasoning text |
 
 ---
 
 ## Quick Start
 
 ```bash
-# Start the visualizer (injects hooks + opens browser)
+# 1. Install and start
+pip install ccviz
 ccviz start
+# Opens http://localhost:7842 automatically
 
-# Run Claude Code as usual
+# 2. Use Claude Code as normal
 claude
 
-# Open http://localhost:7842 to see the workflow
+# 3. Watch the workflow appear in your browser
 ```
-
-That's it. Every tool call Claude makes will appear in the graph within a few seconds.
 
 ---
 
 ## How It Works
 
 ```
-Claude Code runs
-      │
-      ▼
-Hooks (PreToolUse / PostToolUse / Stop)
-injected into ~/.claude/settings.json
-      │
-      ▼
-~/.ccviz/db.sqlite
-      │
-      ▼
-ccviz server  http://localhost:7842
-      │  SSE (2-5s latency)
-      ▼
-Browser — React Flow DAG
+Claude Code  →  Hooks (UserPromptSubmit / PreToolUse / PostToolUse / Stop)
+                      │
+                      ▼
+               ~/.ccviz/db.sqlite
+                      │
+                      ▼
+            ccviz server :7842  →  SSE  →  Browser (React Flow)
 ```
 
-`ccviz start` writes three hooks into `~/.claude/settings.json` (global, affects all projects). Claude Code calls these hooks on every tool use, passing a JSON payload via stdin. The hook handler writes to a local SQLite database. The web UI polls via SSE and updates the graph in near-real-time.
+`ccviz start` injects four hooks into `~/.claude/settings.json` (global). Each hook fires at key moments, writing structured data to a local SQLite database. The browser subscribes via SSE and updates the graph incrementally — no page refresh needed.
+
+All data stays on your machine. Nothing is sent off-device.
 
 ---
 
-## UI Overview
-
-```
-┌──────────────┬──────────────────┬─────────────────────────────┐
-│ Sessions     │ Turns            │ Workflow Graph               │
-│              │                  │                              │
-│ ● project-a  │ > turn 1  12:01  │  [Read]──►[Bash]──►[Edit]   │
-│   project-b  │   turn 2  12:05  │                  │           │
-│              │ ● turn 3  live   │               [Agent]        │
-│              │                  │              ┌────┤           │
-│              │                  │           [Read] [Write]      │
-└──────────────┴──────────────────┴──────────────────────────────┘
-                                                 ▼ click node
-                                          ┌─────────────────┐
-                                          │  tool: Bash      │
-                                          │  input: {...}    │
-                                          │  output: ...     │
-                                          │  duration: 120ms │
-                                          └─────────────────┘
-```
-
-- **Left sidebar** — all sessions, sorted by recency. Active sessions show a live indicator.
-- **Middle panel** — turns (one per user message) within the selected session.
-- **Right panel** — the workflow DAG for the selected turn.
-- **Node colors** — blue = file ops, orange = shell, green = search/web, purple = sub-agent, gray = other.
-- **Click any node** — opens a detail panel with full input/output and duration.
-
----
-
-## CLI Reference
+## CLI
 
 ```bash
 ccviz start [--port PORT] [--no-open]   # inject hooks, start server, open browser
-ccviz stop                               # stop server (hooks remain active)
-ccviz status                             # show server + hook + DB status
-ccviz uninstall                          # remove hooks, stop server (data preserved)
+ccviz stop                               # stop server (hooks stay active)
+ccviz status                             # server · hooks · DB info
+ccviz uninstall                          # remove hooks + stop server (data preserved)
 ```
 
-Default port is **7842**.
+Default port: **7842**
 
 ---
 
 ## Data
 
-All data is stored locally in `~/.ccviz/`:
-
 ```
 ~/.ccviz/
-├── db.sqlite      # sessions, turns, tool calls
+├── db.sqlite      # all sessions, turns, tool calls
 └── server.log     # server stderr
 ```
 
-To wipe all data:
+To remove everything:
 
 ```bash
-ccviz uninstall
-rm -rf ~/.ccviz
+ccviz uninstall && rm -rf ~/.ccviz
 ```
-
-Nothing is ever sent off-device.
 
 ---
 
 ## Development
 
 ```bash
-git clone https://github.com/ccviz/ccviz
+git clone https://github.com/mshubian/ccviz
 cd ccviz
-
-# Backend
 pip install -e ".[dev]"
 pytest tests/ -v
+```
 
-# Frontend (optional — pre-built assets are included)
+Frontend (optional — pre-built assets ship with the package):
+
+```bash
 cd frontend
 npm install
-npm run dev    # dev server at :5173, proxies /api to :7842
-npm run build  # outputs to ccviz/frontend/
+npm run dev     # dev server :5173, proxies /api → :7842
+npm run build   # outputs to ccviz/frontend/
 ```
 
-### Project Structure
-
-```
-ccviz/
-├── ccviz/
-│   ├── db.py        # SQLite schema + queries
-│   ├── hooks.py     # hook handler (called by Claude Code)
-│   ├── server.py    # FastAPI REST + SSE
-│   ├── cli.py       # ccviz start/stop/status/uninstall
-│   └── frontend/    # pre-built React app (ships with pip package)
-├── frontend/        # React source (development only)
-│   └── src/
-│       ├── App.tsx
-│       ├── components/
-│       │   ├── SessionList.tsx
-│       │   ├── TurnList.tsx
-│       │   ├── WorkflowGraph.tsx   # React Flow
-│       │   └── NodeDetail.tsx
-│       └── hooks/useSSE.ts
-└── tests/
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for full details.
 
 ---
 
 ## License
 
-MIT
+MIT © [mshubian](https://github.com/mshubian)
